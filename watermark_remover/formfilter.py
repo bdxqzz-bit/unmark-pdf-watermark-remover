@@ -178,6 +178,7 @@ def _relaxed(targets: list[TextTarget]) -> list[TextTarget]:
             bbox=t.bbox,
             seqno=t.seqno,
             uid=t.uid,
+            color=t.color,
         )
         for t in targets
     ]
