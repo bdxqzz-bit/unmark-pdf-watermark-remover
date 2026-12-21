@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -88,7 +89,7 @@ class PageWork:
             }
         )
 
-    def add_target(self, span: Span, label: str) -> None:
+    def add_target(self, span: Span, label: str, color: tuple[float, float, float] | None = None) -> None:
         uid = f"span:{span.seqno}:{round(span.bbox[0], 1)}:{round(span.bbox[1], 1)}"
         if any(t.uid == uid for t in self.targets):
             return
@@ -101,10 +102,137 @@ class PageWork:
                 bbox=span.bbox,
                 seqno=span.seqno,
                 uid=uid,
+                color=color if color is not None else span.color,
             )
         )
         self.target_labels[uid] = label
         self.add_box(span.bbox, "text", label)
+
+
+def _meta_color(meta: dict[str, Any]) -> tuple[float, float, float] | None:
+    value = meta.get("color") if isinstance(meta, dict) else None
+    if isinstance(value, (list, tuple)) and len(value) >= 3:
+        try:
+            return (float(value[0]), float(value[1]), float(value[2]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+_NAMED_COLORS: dict[str, tuple[float, float, float]] = {
+    "red": (1.0, 0.0, 0.0),
+    "green": (0.0, 1.0, 0.0),
+    "blue": (0.0, 0.0, 1.0),
+    "black": (0.0, 0.0, 0.0),
+    "white": (1.0, 1.0, 1.0),
+    "yellow": (1.0, 1.0, 0.0),
+    "cyan": (0.0, 1.0, 1.0),
+    "magenta": (1.0, 0.0, 1.0),
+    "orange": (1.0, 0.5, 0.0),
+    "gray": (0.5, 0.5, 0.5),
+    "grey": (0.5, 0.5, 0.5),
+    "purple": (0.5, 0.0, 0.5),
+    "pink": (1.0, 0.75, 0.8),
+}
+
+
+def _color_close(a: Any, b: Any, tol: float = 0.25) -> bool:
+    if not isinstance(a, (tuple, list)) or not isinstance(b, (tuple, list)):
+        return False
+    if len(a) < 3 or len(b) < 3:
+        return False
+    try:
+        dist = math.sqrt(
+            (float(a[0]) - float(b[0])) ** 2
+            + (float(a[1]) - float(b[1])) ** 2
+            + (float(a[2]) - float(b[2])) ** 2
+        )
+    except (TypeError, ValueError):
+        return False
+    return dist <= tol
+
+
+def _parse_one_color(item: Any) -> list[tuple[float, float, float]]:
+    if isinstance(item, (list, tuple)):
+        if len(item) >= 3:
+            try:
+                vals = [float(item[0]), float(item[1]), float(item[2])]
+                if any(v > 1.0 for v in vals):
+                    vals = [v / 255.0 for v in vals]
+                return [(vals[0], vals[1], vals[2])]
+            except (TypeError, ValueError):
+                return []
+        return []
+    if not isinstance(item, str):
+        return []
+    s = item.strip()
+    if not s:
+        return []
+    low = s.casefold()
+    if low in _NAMED_COLORS:
+        return [_NAMED_COLORS[low]]
+    m = re.match(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", low)
+    if m:
+        return [(int(m.group(1)) / 255.0, int(m.group(2)) / 255.0, int(m.group(3)) / 255.0)]
+    hexs = s.lstrip("#").strip()
+    if len(hexs) == 3:
+        hexs = "".join(ch * 2 for ch in hexs)
+    if len(hexs) == 6:
+        try:
+            return [
+                (
+                    int(hexs[0:2], 16) / 255.0,
+                    int(hexs[2:4], 16) / 255.0,
+                    int(hexs[4:6], 16) / 255.0,
+                )
+            ]
+        except ValueError:
+            return []
+    # "r, g, b" numeric
+    if "," in s:
+        nums = [p.strip() for p in s.split(",")]
+        if len(nums) == 3:
+            try:
+                vals = [float(n) for n in nums]
+                if any(v > 1.0 for v in vals):
+                    vals = [v / 255.0 for v in vals]
+                return [(vals[0], vals[1], vals[2])]
+            except ValueError:
+                return []
+    return []
+
+
+def parse_colors(value: Any) -> list[tuple[float, float, float]]:
+    out: list[tuple[float, float, float]] = []
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            out.extend(parse_colors(item))
+    elif isinstance(value, str):
+        parts = [p.strip() for p in re.split(r"[;\n]+", value) if p.strip()]
+        if len(parts) > 1:
+            parsed: list[tuple[float, float, float]] = []
+            ok = True
+            for part in parts:
+                colors = _parse_one_color(part)
+                if not colors:
+                    ok = False
+                    break
+                parsed.extend(colors)
+            if ok and parsed:
+                out.extend(parsed)
+            else:
+                out.extend(_parse_one_color(value))
+        else:
+            out.extend(_parse_one_color(value))
+    # dedupe
+    seen: set[tuple[int, int, int]] = set()
+    deduped: list[tuple[float, float, float]] = []
+    for color in out:
+        key = (round(color[0] * 255), round(color[1] * 255), round(color[2] * 255))
+        if key not in seen:
+            seen.add(key)
+            deduped.append(color)
+    return deduped
 
 
 def _short_label(text: str, limit: int = 52) -> str:
@@ -118,11 +246,21 @@ def prepare_page_work(
     page_no: int,
     selected: list[dict[str, Any]],
     keywords: list[str],
+    colors: list[tuple[float, float, float]] | None = None,
 ) -> PageWork:
     """Collect the text targets, annotation/image xrefs and overlay boxes."""
     work = PageWork()
     spans = extract_spans(page, page_no, skip_annotation_text=True)
     keyword_keys = [kw.casefold() for kw in keywords if kw.strip()]
+    color_targets = []
+    for item in (colors or []):
+        if isinstance(item, (tuple, list)) and len(item) >= 3:
+            try:
+                color_targets.append((float(item[0]), float(item[1]), float(item[2])))
+            except (TypeError, ValueError):
+                pass
+        else:
+            color_targets.extend(parse_colors(item))
     selected_xrefs: set[int] = set()
 
     for candidate in selected:
@@ -133,7 +271,7 @@ def prepare_page_work(
             label = _short_label(str(candidate.get("label") or "Watermark"))
             for span in spans:
                 if span_matches_candidate(span, meta):
-                    work.add_target(span, label)
+                    work.add_target(span, label, _meta_color(meta))
         elif kind == "image":
             label = _short_label(str(candidate.get("label") or "Image watermark"))
             for occ in occurrences:
@@ -178,6 +316,11 @@ def prepare_page_work(
         except Exception:
             pass
 
+    if color_targets:
+        for span in spans:
+            if any(_color_close(span.color, tc) for tc in color_targets):
+                work.add_target(span, "Colored text", span.color)
+
     return work
 
 
@@ -221,10 +364,12 @@ def apply_removal(
     keywords: list[str],
     page_set: set[int],
     aggressive: bool = False,
+    colors: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Modify ``doc`` in place and return removal statistics."""
     selected_ids = set(candidate_ids)
     selected = [c for c in analysis.get("candidates", []) if c.get("id") in selected_ids]
+    parsed_colors = parse_colors(colors)
     page_count = len(doc)
     stats: dict[str, Any] = {
         "text": 0,
@@ -242,7 +387,7 @@ def apply_removal(
 
     for page_no in sorted(p for p in page_set if 0 <= p < page_count):
         page = doc[page_no]
-        work = prepare_page_work(doc, page, page_no, selected, keywords)
+        work = prepare_page_work(doc, page, page_no, selected, keywords, parsed_colors)
         page_changed = False
 
         # 1. Delete selected annotations by exact xref.
