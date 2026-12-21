@@ -96,6 +96,18 @@ def _clean_keywords(value: Any) -> list[str]:
         return []
 
 
+def _clean_colors(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                out.append(item.strip())
+        return out[:25]
+    if isinstance(value, str):
+        return [part.strip() for part in value.replace(";", ",").split(",") if part.strip()][:25]
+    return []
+
+
 def _parse_scope(payload: dict[str, Any], page_count: int) -> set[int]:
     scope = payload.get("scope")
     if isinstance(scope, dict):
@@ -286,6 +298,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             raise ToolError("That page does not exist in this PDF.")
         ids = _clean_ids(payload.get("candidate_ids"))
         keywords = _clean_keywords(payload.get("keywords"))
+        colors = _clean_colors(payload.get("colors"))
         aggressive = bool(payload.get("aggressive", False))
         scope = _parse_scope(payload, page_count)
 
@@ -294,13 +307,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         try:
             page = doc[page_no]
             selected = [c for c in analysis.get("candidates", []) if c.get("id") in set(ids)]
-            work = prepare_page_work(doc, page, page_no, selected, keywords)
+            work = prepare_page_work(doc, page, page_no, selected, keywords, colors)
             zoom = page_zoom_for_width(page)
             before = render_page_jpeg(page, zoom)
             in_scope = page_no in scope
             has_work = bool(work.targets or work.annotation_xrefs or work.image_xrefs)
             if in_scope and has_work:
-                stats = apply_removal(doc, analysis, ids, keywords, {page_no}, aggressive)
+                stats = apply_removal(doc, analysis, ids, keywords, {page_no}, aggressive, colors)
                 cleaned = doc.tobytes(garbage=3, deflate=True)
                 created_after = open_pdf(cleaned)
                 after = render_page_jpeg(created_after[page_no], zoom)
@@ -336,16 +349,17 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         page_count = int(analysis.get("page_count", 0))
         ids = _clean_ids(payload.get("candidate_ids"))
         keywords = _clean_keywords(payload.get("keywords"))
+        colors = _clean_colors(payload.get("colors"))
         aggressive = bool(payload.get("aggressive", False))
         scope = _parse_scope(payload, page_count)
-        if not ids and not keywords:
-            raise ToolError("Select at least one watermark or enter a keyword first.")
+        if not ids and not keywords and not colors:
+            raise ToolError("Select at least one watermark, a color or enter a keyword first.")
         if not scope:
             raise ToolError("Choose at least one page to clean.")
 
         doc = open_pdf(pdf_path.read_bytes())
         try:
-            stats = apply_removal(doc, analysis, ids, keywords, scope, aggressive)
+            stats = apply_removal(doc, analysis, ids, keywords, scope, aggressive, colors)
             try:
                 output = doc.tobytes(garbage=3, deflate=True)
             except Exception as exc:
