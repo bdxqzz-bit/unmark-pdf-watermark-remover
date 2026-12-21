@@ -31,6 +31,9 @@
     emptyCandidates: $("emptyCandidates"),
     keywordInput: $("keywordInput"),
     clearKeyword: $("clearKeyword"),
+    colorInput: $("colorInput"),
+    addColorBtn: $("addColorBtn"),
+    colorChips: $("colorChips"),
     rangeInput: $("rangeInput"),
     rangeHelp: $("rangeHelp"),
     customRangeWrap: $("customRangeWrap"),
@@ -87,6 +90,7 @@
     previewTimer: null,
     previewLoading: false,
     result: null,
+    colors: [],
     busyDownload: false,
     toastTimer: null,
   };
@@ -127,6 +131,33 @@
     return formatPageList(pages) || "—";
   }
 
+  function renderColorChips() {
+    if (!els.colorChips) return;
+    els.colorChips.replaceChildren();
+    state.colors.forEach((color, index) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "color-chip";
+      chip.style.setProperty("--chip-color", color);
+      chip.innerHTML = `<span class="color-swatch" style="background:${escapeHtml(color)}"></span><span>${escapeHtml(color)}</span><span class="color-remove" aria-hidden="true">×</span>`;
+      chip.addEventListener("click", () => {
+        state.colors.splice(index, 1);
+        renderColorChips();
+        onOptionsChanged(false);
+      });
+      els.colorChips.appendChild(chip);
+    });
+  }
+
+  function addColor(color) {
+    const value = String(color || "").trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(value)) return;
+    if (state.colors.includes(value)) return;
+    state.colors.push(value);
+    renderColorChips();
+    onOptionsChanged(false);
+  }
+
   function parseKeywordList() {
     const raw = (els.keywordInput.value || "").split(/[,;\n]+/);
     const out = [];
@@ -154,6 +185,7 @@
       job_id: state.jobId,
       candidate_ids: Array.from(state.selected),
       keywords: els.keywordInput.value || "",
+      colors: state.colors.slice(),
       page: state.page,
       scope: currentScope(),
       aggressive: Boolean(els.aggressiveToggle.checked),
@@ -171,6 +203,7 @@
     return JSON.stringify({
       ids: payload.candidate_ids.slice().sort(),
       keywords: parseKeywordList().map((k) => k.toLowerCase()),
+      colors: (payload.colors || []).slice().sort(),
       scope: payload.scope,
       aggressive: payload.aggressive,
     });
@@ -305,6 +338,8 @@
 
     els.keywordInput.value = "";
     els.clearKeyword.hidden = true;
+    state.colors = [];
+    if (els.colorChips) renderColorChips();
     els.aggressiveToggle.checked = false;
     els.rangeInput.value = "";
     els.rangeInput.classList.remove("has-error");
@@ -525,7 +560,8 @@
   function updateControls() {
     const hasSelection = state.selected.size > 0;
     const keywords = parseKeywordList();
-    const hasWork = hasSelection || keywords.length > 0;
+    const colors = state.colors || [];
+    const hasWork = hasSelection || keywords.length > 0 || colors.length > 0;
     const customEmpty = Boolean(state.analysis && state.scopeMode === "custom" && !els.rangeInput.value.trim());
     const pageCount = state.analysis ? state.analysis.page_count : 0;
 
@@ -538,6 +574,7 @@
       const bits = [];
       if (hasSelection) bits.push(`<strong>${plural(state.selected.size, "watermark")}</strong>`);
       if (keywords.length) bits.push(`<strong>${plural(keywords.length, "keyword")}</strong>`);
+      if (colors.length) bits.push(`<strong>${plural(colors.length, "color")}</strong>`);
       const scopeText = state.scopeMode === "custom"
         ? `pages ${escapeHtml(els.rangeInput.value.trim() || "—")}`
         : `all ${plural(pageCount, "page")}`;
@@ -975,9 +1012,22 @@
     els.clearKeyword.hidden = !els.keywordInput.value;
     onOptionsChanged(true);
   });
+  if (els.addColorBtn) {
+    els.addColorBtn.addEventListener("click", () => {
+      addColor(els.colorInput && els.colorInput.value);
+    });
+  }
+  if (els.colorInput) {
+    els.colorInput.addEventListener("change", () => {
+      // preview only when chips change; no auto-add
+    });
+  }
+
   els.clearKeyword.addEventListener("click", () => {
     els.keywordInput.value = "";
     els.clearKeyword.hidden = true;
+    state.colors = [];
+    if (els.colorChips) renderColorChips();
     els.keywordInput.focus();
     onOptionsChanged(false);
   });
