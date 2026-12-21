@@ -164,6 +164,16 @@
             </div>
 
             <div class="control-block">
+              <label class="control-label">Remove by text color <span class="optional">optional</span></label>
+              <div class="color-row">
+                <input type="color" id="colorInput" value="#ff0000" aria-label="Choose a text color to remove">
+                <button type="button" class="btn btn-secondary btn-small" id="addColorBtn">Add color</button>
+              </div>
+              <div id="colorChips" class="color-chips" aria-live="polite"></div>
+              <p class="help">All text drawn in a chosen color is removed. Useful for colored stamps and marks.</p>
+            </div>
+
+            <div class="control-block">
               <label for="keywordInput" class="control-label">Extra words to remove <span class="optional">optional</span></label>
               <div class="input-shell">
                 <svg class="icon input-icon"><use href="#i-search"/></svg>
