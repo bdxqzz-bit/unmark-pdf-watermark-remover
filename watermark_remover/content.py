@@ -472,6 +472,7 @@ class TextTarget:
     bbox: tuple[float, float, float, float] | None = None
     seqno: int | None = None
     uid: str | None = None
+    color: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -544,7 +545,7 @@ def _direction_and_size(tm: tuple[float, ...], ctm: tuple[float, ...], font_size
     return eff_size, direction
 
 
-def _target_matches(key: str, eff_size: float, direction: tuple[float, float], target: TextTarget) -> int:
+def _target_matches(key: str, eff_size: float, direction: tuple[float, float], target: TextTarget, color: tuple[float, float, float] | None = None) -> int:
     """Return a match quality (higher is better), or 0 for no match."""
     if not key or not target.key:
         return 0
@@ -559,6 +560,14 @@ def _target_matches(key: str, eff_size: float, direction: tuple[float, float], t
     if target.direction is not None and eff_size > 0:
         dot = abs(direction[0] * target.direction[0] + direction[1] * target.direction[1])
         if dot < 0.965:
+            return 0
+    if target.color is not None and color is not None:
+        dist = math.sqrt(
+            (color[0] - target.color[0]) ** 2
+            + (color[1] - target.color[1]) ** 2
+            + (color[2] - target.color[2]) ** 2
+        )
+        if dist > 0.32:
             return 0
     # Prefer an exact match, then the longest target text.
     return (10000 if exact else 0) + len(target.key)
@@ -581,6 +590,8 @@ def remove_text_operators(
     operations = parse_operations(data)
     ctm: tuple[float, ...] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     ctm_stack: list[tuple[float, ...]] = []
+    color_stack: list[tuple[float, float, float] | None] = []
+    text_color: tuple[float, float, float] | None = None
     tm: tuple[float, ...] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     tlm: tuple[float, ...] = tm
     font_name: str | None = None
@@ -594,13 +605,57 @@ def remove_text_operators(
         name = op.op
         if name == "q":
             ctm_stack.append(ctm)
+            color_stack.append(text_color)
         elif name == "Q":
             if ctm_stack:
                 ctm = ctm_stack.pop()
+            if color_stack:
+                text_color = color_stack.pop()
         elif name == "cm":
             m = (_num(op.operands, 0), _num(op.operands, 1), _num(op.operands, 2),
                  _num(op.operands, 3), _num(op.operands, 4), _num(op.operands, 5))
             ctm = _mat_mul(m, ctm)
+        elif name == "rg":
+            if len(op.operands) >= 3:
+                text_color = (
+                    max(0.0, min(1.0, _num(op.operands, 0))),
+                    max(0.0, min(1.0, _num(op.operands, 1))),
+                    max(0.0, min(1.0, _num(op.operands, 2))),
+                )
+        elif name == "g":
+            if op.operands:
+                v = max(0.0, min(1.0, _num(op.operands, 0)))
+                text_color = (v, v, v)
+        elif name == "k":
+            if len(op.operands) >= 4:
+                c = _num(op.operands, 0)
+                m = _num(op.operands, 1)
+                y = _num(op.operands, 2)
+                k = _num(op.operands, 3)
+                text_color = (
+                    max(0.0, min(1.0, (1.0 - c) * (1.0 - k))),
+                    max(0.0, min(1.0, (1.0 - m) * (1.0 - k))),
+                    max(0.0, min(1.0, (1.0 - y) * (1.0 - k))),
+                )
+        elif name in ("sc", "scn"):
+            nums = [o for o in op.operands if o.kind == "number"]
+            if len(nums) == 1:
+                v = max(0.0, min(1.0, float(nums[0].value)))
+                text_color = (v, v, v)
+            elif len(nums) == 3:
+                text_color = (
+                    max(0.0, min(1.0, float(nums[0].value))),
+                    max(0.0, min(1.0, float(nums[1].value))),
+                    max(0.0, min(1.0, float(nums[2].value))),
+                )
+            elif len(nums) == 4:
+                c = float(nums[0].value); m = float(nums[1].value)
+                y = float(nums[2].value); k = float(nums[3].value)
+                text_color = (
+                    max(0.0, min(1.0, (1.0 - c) * (1.0 - k))),
+                    max(0.0, min(1.0, (1.0 - m) * (1.0 - k))),
+                    max(0.0, min(1.0, (1.0 - y) * (1.0 - k))),
+                )
         elif name == "BT":
             tm = tlm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
         elif name == "Tf":
@@ -647,7 +702,7 @@ def remove_text_operators(
             for idx, target in enumerate(target_list):
                 if idx in matched:
                     continue
-                quality = _target_matches(key, eff_size, direction, target)
+                quality = _target_matches(key, eff_size, direction, target, text_color)
                 if quality > best_quality:
                     best_quality = quality
                     best_index = idx
@@ -655,7 +710,7 @@ def remove_text_operators(
                 # More drawing operators than trace spans: still erase the extra
                 # copy, but do not count it twice.
                 for idx, target in enumerate(target_list):
-                    quality = _target_matches(key, eff_size, direction, target)
+                    quality = _target_matches(key, eff_size, direction, target, text_color)
                     if quality > best_quality:
                         best_quality = quality
                         best_index = idx
