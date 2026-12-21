@@ -223,6 +223,18 @@ def span_matches_candidate(span: Span, meta: dict[str, Any]) -> bool:
         # Only use opacity to separate a faint stamp from solid body text.
         if abs(span.opacity - float(opacity)) > 0.25:
             return False
+    color = meta.get("color")
+    if color is not None and span.color is not None:
+        try:
+            dist = math.sqrt(
+                (span.color[0] - float(color[0])) ** 2
+                + (span.color[1] - float(color[1])) ** 2
+                + (span.color[2] - float(color[2])) ** 2
+            )
+        except (TypeError, ValueError, IndexError):
+            dist = 0.0
+        if dist > 0.32:
+            return False
     return True
 
 
@@ -277,12 +289,16 @@ def _detect_text_candidates(doc: fitz.Document, page_spans: dict[int, list[Span]
     groups: dict[tuple[Any, ...], list[Span]] = defaultdict(list)
     for spans in page_spans.values():
         for span in spans:
+            color_key = None
+            if span.color is not None:
+                color_key = tuple(round(float(v), 2) for v in span.color[:3])
             key = (
                 span.text_key,
                 round(span.size * 2) / 2,
                 round(span.direction[0], 2),
                 round(span.direction[1], 2),
                 round(min(1.0, max(0.0, span.opacity)), 1),
+                color_key,
             )
             groups[key].append(span)
 
@@ -401,6 +417,7 @@ def _detect_text_candidates(doc: fitz.Document, page_spans: dict[int, list[Span]
                     "direction": [round(dir_x / dir_len, 4), round(dir_y / dir_len, 4)],
                     "opacity": round(median_opacity, 3),
                     "font": representative.font,
+                    "color": ([round(float(v), 3) for v in representative.color[:3]] if representative.color else None),
                 },
                 "occurrences": occurrences,
             }
