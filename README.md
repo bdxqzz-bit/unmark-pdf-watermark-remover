@@ -1,3 +1,152 @@
 # Unmark — PDF watermark remover
 
-Source files are being imported into this repository.
+A local Python web tool that removes text, image and annotation watermarks from PDFs **without flattening pages or deleting nearby body text**.
+
+Upload a PDF, review the marks it finds, check the live before/after preview, and download a cleaned copy. Everything runs on your machine; uploaded files stay in a temporary folder and are deleted automatically after 60 minutes.
+
+## What it can remove
+
+- **Text watermarks** — rotated or diagonal stamps, large faint lettering, repeated overlays and text matching known watermark words (`CONFIDENTIAL`, `DRAFT`, `SAMPLE`, plus several other languages).
+- **Your own words** — add comma-separated keywords such as `ACME CORP, INTERNAL USE`; any text line containing them is removed. Matching is case-insensitive.
+- **Image watermarks** — repeated logos, stamps and transparent overlays (for example, a rubber-stamp PNG sitting across the page).
+- **Annotations** — `/Watermark`, `/Stamp` and watermark-like `/FreeText` annotations.
+- **Text inside Form XObjects** — shared stamps are cloned per page, so cleaning page 2 does not change page 3.
+
+## Why the text survives
+
+The remover edits PDF drawing instructions directly:
+
+- For text, it replaces the selected text-showing operators (`Tj`, `TJ`, `'`, `"`) with empty ones. It does not rasterize or re-type the page.
+- For images, it removes only the `Do` drawing operator on the selected pages. The image object is left alone because other pages may share it.
+- For Form XObjects, it creates a private copy for each page it changes before editing the copy.
+
+The optional **Aggressive cleanup** switch adds a redaction pass for text marks that the safe editor cannot reach. Redaction works on page areas, so it can delete overlapping body text. The preview shows what will happen before you download.
+
+## Quick start
+
+Requires Python 3.10 or newer.
+
+```bash
+python -m venv .venv
+
+# macOS / Linux
+source .venv/bin/activate
+# Windows (PowerShell)
+# .venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
+python app.py
+```
+
+Open <http://localhost:3000>. To try the built-in example, click **Try the sample report**, or open <http://localhost:3000/?demo=1>.
+
+Set a different port with `PORT=8080 python app.py`.
+
+## Deploy on Render
+
+The repo includes `render.yaml` for a Render Blueprint. You can also create a **Web Service** by hand with these settings:
+
+| Setting | Value |
+| --- | --- |
+| Runtime | Python 3 |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 120` |
+| Health check path | `/api/health` |
+| Instance type | Free |
+
+`.python-version` pins Python 3.12. Use one worker with two threads: job files live on the local disk, and one worker keeps each job in the same process. The free instance sleeps after 15 minutes without traffic, so the next request can take up to a minute. The disk is temporary: a restart clears active jobs, and preview links from before the restart stop working. Each upload still deletes itself after 60 minutes while the instance runs.
+
+## How to use it
+
+1. Drop a PDF on the page, choose a file, or try the sample.
+2. Review the detected marks. Each card shows what it is, where it appears and why it was flagged. Untick anything you want to keep.
+3. Optionally add extra words, choose a page range such as `1-3, 5`, or switch on Aggressive cleanup.
+4. Check the **Before / After**, **Detected** (with region boxes) and **Cleaned** views. Drag the divider or use the arrow keys.
+5. Click **Remove & download PDF**. The cleaned file downloads straight away and the result panel shows what changed.
+
+The server enforces these limits:
+
+- PDF only, up to 60 MB
+- up to 400 pages
+- no password-protected PDFs (remove the password first)
+
+## How detection works
+
+1. **Text** — visible spans are read from MuPDF's display list, including size, rotation, opacity, color and page position. Equal-looking spans are grouped across pages and scored for watermark signals: watermark keywords, rotation, large size compared with body text, low opacity, light color, page coverage and repetition. Normal headings, footers and sentences mentioning "draft" or "confidential" are not auto-selected.
+2. **Images** — placements are grouped by image content. Full-page scans are ignored. Repeated, centered, tilted or transparent images are flagged; small repeated logos can appear as an unticked suggestion.
+3. **Annotations** — stamp and watermark annotations are always candidates. Free-text annotations need a watermark keyword, low opacity, repetition or a large overlay area.
+4. **Custom keywords** — matched directly against text spans and annotation text when you type them, without changing the analysis.
+
+## API
+
+The web interface uses these JSON endpoints:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/analyze` | Upload a PDF (`multipart/form-data`, field `file`). Returns a job id, page info and candidates. |
+| `POST` | `/api/sample` | Analyze the bundled sample PDF. |
+| `GET` | `/api/jobs/<job_id>/thumb/<page>` | JPEG thumbnail, zero-based page index. |
+| `POST` | `/api/preview` | Render before/after images, overlay boxes and page stats for one page. |
+| `POST` | `/api/remove` | Clean the PDF and return it as an attachment. Stats are in the base64url-encoded `X-Removal-Stats` header. |
+| `DELETE` | `/api/jobs/<job_id>` | Delete a job and its files immediately. |
+
+Preview and remove requests accept:
+
+```json
+{
+  "job_id": "…",
+  "candidate_ids": ["text-…", "image-…"],
+  "keywords": "ACME CORP, INTERNAL USE",
+  "page": 0,
+  "scope": { "mode": "all", "range": "" },
+  "aggressive": false
+}
+```
+
+For a custom range use `"scope": {"mode": "custom", "range": "1-3, 5"}`. `page` is ignored by `/api/remove`.
+
+## Project layout
+
+```text
+app.py                         Flask app, jobs, API and download handling
+watermark_remover/
+  content.py                   Content-stream tokenizer, font decoding, text operator filter
+  detector.py                  Text, image and annotation watermark detection
+  formfilter.py                Form XObject text filtering and image draw removal
+  remover.py                   Page-range parsing, per-page removal, rendering helpers
+templates/index.html           Single-page interface
+static/app.js, styles.css      Front-end logic and design
+static/fonts/                  Bundled DM Sans and Fraunces fonts (SIL OFL 1.1)
+static/sample-watermarked.pdf  Demo report
+scripts/make_sample.py         Rebuilds the sample and hero images
+tests/                         Pytest suite for core logic and API flows
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+The suite covers text overlays with body text preserved, keywords, page ranges, shared image watermarks, annotations, shared/nested Form XObjects, false-positive checks, limits and the full sample upload → preview → download flow.
+
+To rebuild the sample PDF and the two landing-page images:
+
+```bash
+python scripts/make_sample.py
+```
+
+Pillow is only needed for that script.
+
+## Limitations
+
+- Watermarks that are **part of a scanned page or exported as vector outlines** are not separate PDF objects. The tool does not paint over or inpaint pixels, so those marks remain. Use a PDF export that keeps editable text, or rebuild the source document.
+- A watermark drawn directly into a full-page background image cannot be separated from the page image.
+- Text using an unusual custom font encoding without a `ToUnicode` map may not be matched safely. It is reported as a leftover; Aggressive cleanup can redact it if it is on the page layer.
+- Not every watermark keyword list is complete. Add your own words in the keyword box.
+- The app is designed to run locally. It has no user accounts or access control, so do not publish it on the public internet as-is.
+
+## Privacy and fonts
+
+Uploaded PDFs and derived previews are stored only under `instance/jobs/` and removed after one hour (or immediately when you click **Replace file** / **Open another PDF**). No analytics, accounts or external services are called. Fonts are bundled locally, so fonts do not load from a third-party server. DM Sans and Fraunces are distributed under the SIL Open Font License; license texts are in `static/fonts/`.

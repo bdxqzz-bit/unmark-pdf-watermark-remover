@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f1e9">
+  <meta name="description" content="Remove text, image and annotation watermarks from PDFs while keeping your pages sharp and searchable.">
+  <title>Unmark — PDF watermark remover</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ version }}">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b6b53'/%3E%3Cpath d='M10 7h8l5 5v13H10z' fill='none' stroke='%23fff' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M18 7v5h5' fill='none' stroke='%23fff' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M6 27L27 5' stroke='%23f2b078' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+  <!-- Icon sprite -->
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6V4.5h14V6M12 4.5v15M9 19.5h6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5"/></symbol>
+    <symbol id="i-annotation" viewBox="0 0 24 24"><path d="M12 3.5 14.6 9l6 .8-4.4 4.2 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.8 9.4 9 12 3.5Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15m0 0-6-6m6 6-6 6"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M20 12H5m0 0 6-6m-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.2 2.8 7.7 7 9.5 4.2-1.8 7-5.3 7-9.5V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3c.6 5 3.5 7.9 8.5 8.5-5 .6-7.9 3.5-8.5 8.5-.6-5-3.5-7.9-8.5-8.5C8.5 10.9 11.4 8 12 3Z"/><path d="M19 16.5c.3 2 1.3 3 3.2 3.2-1.9.3-2.9 1.3-3.2 3.2-.2-1.9-1.2-2.9-3.2-3.2 2-.2 3-1.2 3.2-3.2Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12m0 0 4.5-4.5M12 16l-4.5-4.5"/><path d="M4.5 17v2.5h15V17"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8.2A7 7 0 0 1 19.5 10M17.9 15.8A7 7 0 0 1 4.5 14"/></symbol>
+    <symbol id="i-spinner" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24"><path d="M8 3.5h8l3 3v14H5v-14l3-3Z"/><path d="M8 3.5v4h8v-4M9 12h6M9 16h4"/></symbol>
+  </svg>
+
+  <div class="app-shell" id="app">
+    <header class="topbar">
+      <a class="brand" href="/" id="brandLink" aria-label="Unmark home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M10 7h8l5 5v13H10z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M18 7v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M5.5 27.5 27 5.5" stroke="#f5b57e" stroke-width="2.8" stroke-linecap="round"/></svg>
+        </span>
+        <span class="brand-text"><strong>Unmark</strong><span>PDF watermark remover</span></span>
+      </a>
+      <div class="topbar-right">
+        <span class="privacy-pill"><svg class="icon"><use href="#i-shield"/></svg> Private by design <span class="pill-sep">·</span> Files auto-delete in 60 min</span>
+        <button class="btn btn-quiet btn-small" id="newFileTop" type="button" hidden>
+          <svg class="icon"><use href="#i-refresh"/></svg> Open another PDF
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <!-- ============================== UPLOAD VIEW ============================== -->
+      <section id="uploadView" class="upload-view" aria-labelledby="heroTitle">
+        <div class="hero">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="eyebrow-line"></span> PDF cleanup, without the mess</p>
+            <h1 id="heroTitle">Watermarks out.<br><em>Your document,</em><br>left intact.</h1>
+            <p class="hero-lead">Remove text stamps, image overlays and annotation watermarks from PDFs. Your pages stay sharp, searchable and selectable — not flattened into pictures.</p>
+            <div class="hero-points">
+              <div class="point">
+                <span class="point-icon"><svg class="icon"><use href="#i-sparkle"/></svg></span>
+                <div><strong>Edits the mark, not the page</strong><span>We remove the watermark object at its source, so nearby body text stays where it belongs.</span></div>
+              </div>
+              <div class="point">
+                <span class="point-icon"><svg class="icon"><use href="#i-scan"/></svg></span>
+                <div><strong>Finds what is hiding</strong><span>Rotated and faint text, repeated image overlays, stamps and watermark annotations.</span></div>
+              </div>
+              <div class="point">
+                <span class="point-icon"><svg class="icon"><use href="#i-shield"/></svg></span>
+                <div><strong>Nothing leaves this workspace</strong><span>Files stay in a local temporary folder and are deleted automatically after one hour.</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-visual" aria-hidden="true">
+            <div class="visual-blob"></div>
+            <div class="demo-card demo-before">
+              <span class="demo-tag"><i class="dot text"></i> Before</span>
+              <img src="{{ url_for('static', filename='demo-before.jpg') }}" alt="">
+            </div>
+            <div class="demo-card demo-after">
+              <span class="demo-tag clean"><svg class="icon"><use href="#i-check"/></svg> After</span>
+              <img src="{{ url_for('static', filename='demo-clean.jpg') }}" alt="">
+            </div>
+            <div class="demo-connector"><svg class="icon"><use href="#i-arrow-right"/></svg></div>
+            <div class="floating-chip chip-text"><i class="dot text"></i> Rotated text · 16% opacity</div>
+            <div class="floating-chip chip-image"><i class="dot image"></i> Transparent image stamp</div>
+            <div class="visual-note"><svg class="icon"><use href="#i-check"/></svg> Text layer kept</div>
+          </div>
+        </div>
+
+        <div class="upload-area" id="uploadArea">
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload a PDF. Press Enter to browse files." aria-describedby="dropzoneHelp">
+            <input type="file" id="fileInput" accept="application/pdf,.pdf" hidden>
+            <div class="dz-art" aria-hidden="true">
+              <span class="dz-sheet sheet-back"></span>
+              <span class="dz-sheet sheet-front"><svg class="icon"><use href="#i-mouse"/></svg></span>
+              <span class="dz-arrow"><svg class="icon"><use href="#i-upload"/></svg></span>
+            </div>
+            <div class="dz-copy">
+              <h2>Drop your PDF here</h2>
+              <p id="dropzoneHelp">or <span class="link-look">browse your files</span> to choose one</p>
+              <div class="dz-meta"><span>PDF only</span><span>Up to 60 MB</span><span>Up to 400 pages</span></div>
+            </div>
+            <span class="dz-scanline" aria-hidden="true"></span>
+          </div>
+          <div class="sample-row">
+            <span>Want to see it in action first?</span>
+            <button id="trySample" class="btn btn-secondary" type="button">
+              <svg class="icon"><use href="#i-sparkle"/></svg> Try the sample report
+            </button>
+          </div>
+          <div id="uploadError" class="alert alert-error" role="alert" hidden></div>
+        </div>
+
+        <div class="how-it-works" aria-label="How it works">
+          <div class="step">
+            <span class="step-num">01</span>
+            <div><h3>We read the PDF's building blocks</h3><p>Text styles, images and annotations are compared across pages to find repeated and stamp-like marks.</p></div>
+          </div>
+          <div class="step">
+            <span class="step-num">02</span>
+            <div><h3>You stay in control</h3><p>Review each match, add your own words, pick pages and check the live before/after preview.</p></div>
+          </div>
+          <div class="step">
+            <span class="step-num">03</span>
+            <div><h3>Download the clean PDF</h3><p>The page layout, images and selectable text stay in place. No flattening and no re-typing.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== WORKSPACE VIEW ============================== -->
+      <section id="workspaceView" class="workspace" aria-label="Watermark cleanup workspace" hidden>
+        <div class="file-bar">
+          <div class="file-info">
+            <span class="file-badge"><svg class="icon"><use href="#i-file"/></svg></span>
+            <div class="file-text">
+              <strong id="fileName">document.pdf</strong>
+              <span id="fileMeta">PDF · 1 page</span>
+            </div>
+          </div>
+          <button class="btn btn-quiet btn-small" id="newFileBtn" type="button">
+            <svg class="icon"><use href="#i-refresh"/></svg> Replace file
+          </button>
+        </div>
+
+        <div class="workspace-grid">
+          <aside class="sidebar" aria-label="Cleanup options">
+            <div class="side-head">
+              <div>
+                <p class="eyebrow small">Cleanup plan</p>
+                <h2 id="foundSummary">Scanning…</h2>
+                <p id="foundSub" class="side-sub"></p>
+              </div>
+              <button class="text-btn" id="toggleAllBtn" type="button">Clear all</button>
+            </div>
+
+            <div id="candidateList" class="candidate-list" aria-live="polite"></div>
+            <div id="emptyCandidates" class="empty-note" hidden>
+              <span class="empty-icon"><svg class="icon"><use href="#i-search"/></svg></span>
+              <div><strong>No obvious watermarks found</strong><p>Some PDFs hide marks as outlines or flat pixels. Add a word below to target text, or try the Aggressive cleanup option.</p></div>
+            </div>
+
+            <div class="control-block">
+              <label for="keywordInput" class="control-label">Extra words to remove <span class="optional">optional</span></label>
+              <div class="input-shell">
+                <svg class="icon input-icon"><use href="#i-search"/></svg>
+                <input id="keywordInput" type="text" placeholder="e.g. ACME CORP, INTERNAL USE" autocomplete="off" spellcheck="false" maxlength="500">
+                <button type="button" class="input-clear" id="clearKeyword" aria-label="Clear extra words" hidden><svg class="icon"><use href="#i-x"/></svg></button>
+              </div>
+              <p class="help">Any text line that contains these words is removed. Separate words with commas. Not case-sensitive.</p>
+            </div>
+
+            <div class="control-block">
+              <span class="control-label" id="pagesLabel">Pages to clean</span>
+              <div class="segmented" role="group" aria-labelledby="pagesLabel">
+                <button type="button" class="seg-btn is-active" data-scope="all" aria-pressed="true">All pages</button>
+                <button type="button" class="seg-btn" data-scope="custom" aria-pressed="false">Choose pages</button>
+              </div>
+              <div id="customRangeWrap" class="range-wrap" hidden>
+                <input id="rangeInput" type="text" placeholder="e.g. 1-3, 5" autocomplete="off" spellcheck="false" maxlength="120" aria-label="Pages to clean, for example 1-3, 5">
+                <p class="help" id="rangeHelp">Use page numbers and ranges. Everything else stays untouched.</p>
+              </div>
+            </div>
+
+            <div class="control-block control-block-tight">
+              <label class="switch-row" for="aggressiveToggle">
+                <span class="switch-copy"><strong>Aggressive cleanup</strong><small>Also clears marks that overlap real text. This can remove nearby words, so check the preview.</small></span>
+                <input type="checkbox" id="aggressiveToggle" class="switch-input">
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <div class="side-action">
+              <div id="selectionNote" class="selection-note">Select a mark or enter a word to begin.</div>
+              <button id="downloadBtn" class="btn btn-primary btn-large" type="button" disabled>
+                <span class="btn-label"><svg class="icon"><use href="#i-download"/></svg> <span id="downloadLabel">Remove &amp; download PDF</span></span>
+                <span class="btn-spinner" aria-hidden="true"><svg class="icon"><use href="#i-spinner"/></svg></span>
+              </button>
+              <div id="resultPanel" class="result-panel" hidden>
+                <span class="result-check"><svg class="icon"><use href="#i-check"/></svg></span>
+                <div class="result-copy">
+                  <strong id="resultTitle">Clean PDF ready</strong>
+                  <span id="resultText"></span>
+                </div>
+                <button type="button" class="text-btn" id="redownloadBtn">Save again</button>
+              </div>
+              <p class="fineprint"><svg class="icon"><use href="#i-lock"/></svg> Your file stays in this app's temporary folder and is deleted after 60 minutes.</p>
+            </div>
+          </aside>
+
+          <section class="preview-panel" aria-label="Page preview">
+            <div class="preview-toolbar">
+              <div class="page-nav">
+                <button type="button" id="prevPage" class="icon-btn" aria-label="Previous page"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
+                <span id="pageLabel" class="page-label">Page 1 of 1</span>
+                <button type="button" id="nextPage" class="icon-btn" aria-label="Next page"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
+              </div>
+              <div class="view-tabs" role="tablist" aria-label="Preview mode">
+                <button type="button" class="view-tab is-active" data-view="compare" role="tab" aria-selected="true">Before / After</button>
+                <button type="button" class="view-tab" data-view="original" role="tab" aria-selected="false">Detected</button>
+                <button type="button" class="view-tab" data-view="clean" role="tab" aria-selected="false">Cleaned</button>
+              </div>
+            </div>
+
+            <div class="preview-body">
+              <div id="previewStage" class="preview-stage" data-view="compare">
+                <div class="paper-frame" id="paperFrame">
+                  <div class="view-layer compare-view" id="compareView">
+                    <img id="beforeImg" alt="Original PDF page" draggable="false">
+                    <div class="after-clip" id="afterClip"><img id="afterImg" alt="Cleaned PDF page" draggable="false"></div>
+                    <span class="compare-tag before-tag">Before</span>
+                    <span class="compare-tag after-tag">After</span>
+                    <button type="button" class="compare-handle" id="compareHandle" role="slider" aria-label="Before and after divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+                      <span class="handle-line"></span>
+                      <span class="handle-knob"><svg class="icon"><use href="#i-chevron-left"/></svg><svg class="icon"><use href="#i-chevron-right"/></svg></span>
+                    </button>
+                  </div>
+                  <div class="view-layer original-view" id="originalView">
+                    <img id="originalImg" alt="Original PDF page with detected regions" draggable="false">
+                    <div id="overlayBoxes" class="overlay-boxes"></div>
+                  </div>
+                  <div class="view-layer clean-view" id="cleanView">
+                    <img id="cleanImg" alt="Cleaned PDF page" draggable="false">
+                  </div>
+                  <div class="preview-shade" id="previewShade" hidden><span class="shade-spinner"><svg class="icon"><use href="#i-spinner"/></svg></span><span>Updating preview…</span></div>
+                  <div id="stageNotice" class="stage-notice" hidden></div>
+                </div>
+
+                <div class="preview-meta">
+                  <div class="legend" id="legend" aria-label="Detected region types">
+                    <span class="legend-item"><i class="dot text"></i>Text <b id="legendTextCount">0</b></span>
+                    <span class="legend-item"><i class="dot image"></i>Image <b id="legendImageCount">0</b></span>
+                    <span class="legend-item"><i class="dot annotation"></i>Annotation <b id="legendAnnotationCount">0</b></span>
+                  </div>
+                  <div id="previewStats" class="preview-stats" aria-live="polite"></div>
+                </div>
+                <div id="previewWarnings" class="alert alert-warning" role="status" hidden></div>
+              </div>
+
+              <div class="page-rail-wrap">
+                <div class="rail-head"><span>Pages</span><span id="railHint">Click a page to preview it</span></div>
+                <div id="pageRail" class="page-rail" role="tablist" aria-label="Pages"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>Unmark <span class="footer-sep">·</span> Built with Python, PyMuPDF and care for your documents.</span>
+      <span>No upload to a third-party cloud. No account needed.</span>
+    </footer>
+  </div>
+
+  <!-- Busy overlay -->
+  <div id="busyOverlay" class="busy-overlay" hidden role="status" aria-live="assertive">
+    <div class="busy-card">
+      <div class="busy-art" aria-hidden="true">
+        <span class="busy-sheet"><i></i><i></i><i></i><i></i></span>
+        <span class="busy-beam"></span>
+      </div>
+      <h2 id="busyTitle">Reading your PDF…</h2>
+      <p id="busyText">Looking for text styles, image overlays and annotations across the pages.</p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="{{ url_for('static', filename='app.js') }}?v={{ version }}" defer></script>
+</body>
+</html>
