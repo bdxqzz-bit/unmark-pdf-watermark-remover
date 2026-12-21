@@ -8,6 +8,7 @@ Upload a PDF, review the marks it finds, check the live before/after preview, an
 
 - **Text watermarks** — rotated or diagonal stamps, large faint lettering, repeated overlays and text matching known watermark words (`CONFIDENTIAL`, `DRAFT`, `SAMPLE`, plus several other languages).
 - **Your own words** — add comma-separated keywords such as `ACME CORP, INTERNAL USE`; any text line containing them is removed. Matching is case-insensitive.
+- **By text color** — pick a color (for example red) and every text mark drawn in that color is removed. Useful for colored stamps and marks.
 - **Image watermarks** — repeated logos, stamps and transparent overlays (for example, a rubber-stamp PNG sitting across the page).
 - **Annotations** — `/Watermark`, `/Stamp` and watermark-like `/FreeText` annotations.
 - **Text inside Form XObjects** — shared stamps are cloned per page, so cleaning page 2 does not change page 3.
@@ -97,6 +98,7 @@ Preview and remove requests accept:
   "job_id": "…",
   "candidate_ids": ["text-…", "image-…"],
   "keywords": "ACME CORP, INTERNAL USE",
+  "colors": ["#ff0000"],
   "page": 0,
   "scope": { "mode": "all", "range": "" },
   "aggressive": false
