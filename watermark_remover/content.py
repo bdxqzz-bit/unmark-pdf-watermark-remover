@@ -12,6 +12,7 @@ the optional aggressive cleanup.
 
 from __future__ import annotations
 
+import colorsys
 import math
 import re
 from dataclasses import dataclass, field
@@ -475,6 +476,34 @@ class TextTarget:
     color: tuple[float, float, float] | None = None
 
 
+def color_close(a: Any, b: Any, tol: float = 0.4) -> bool:
+    """Compare two RGB colours (0..1) by distance and by hue.
+
+    A red stamp is often not exactly pure red, for example (0.75, 0.12, 0.1).
+    Hue matching lets a pure red pick remove it without also removing orange
+    or black text.
+    """
+    if not isinstance(a, (tuple, list)) or not isinstance(b, (tuple, list)):
+        return False
+    if len(a) < 3 or len(b) < 3:
+        return False
+    try:
+        ar, ag, ab = float(a[0]), float(a[1]), float(a[2])
+        br, bg, bb = float(b[0]), float(b[1]), float(b[2])
+    except (TypeError, ValueError):
+        return False
+    dist = math.sqrt((ar - br) ** 2 + (ag - bg) ** 2 + (ab - bb) ** 2)
+    if dist <= tol:
+        return True
+    ah, asat, aval = colorsys.rgb_to_hsv(ar, ag, ab)
+    bh, bsat, bval = colorsys.rgb_to_hsv(br, bg, bb)
+    if asat < 0.25 or bsat < 0.25 or aval < 0.2 or bval < 0.2:
+        return False
+    hue_diff = abs(ah - bh)
+    hue_diff = min(hue_diff, 1.0 - hue_diff)
+    return hue_diff <= 0.06 and abs(asat - bsat) <= 0.45 and abs(aval - bval) <= 0.45
+
+
 @dataclass
 class FilterResult:
     data: bytes
@@ -547,7 +576,12 @@ def _direction_and_size(tm: tuple[float, ...], ctm: tuple[float, ...], font_size
 
 def _target_matches(key: str, eff_size: float, direction: tuple[float, float], target: TextTarget, color: tuple[float, float, float] | None = None) -> int:
     """Return a match quality (higher is better), or 0 for no match."""
-    if not key or not target.key:
+    if not target.key:
+        # A target with no text key matches any text drawn with its colour.
+        if target.color is None or color is None:
+            return 0
+        return 1 if color_close(color, target.color) else 0
+    if not key:
         return 0
     exact = key == target.key
     contains = key in target.key
@@ -562,12 +596,7 @@ def _target_matches(key: str, eff_size: float, direction: tuple[float, float], t
         if dot < 0.965:
             return 0
     if target.color is not None and color is not None:
-        dist = math.sqrt(
-            (color[0] - target.color[0]) ** 2
-            + (color[1] - target.color[1]) ** 2
-            + (color[2] - target.color[2]) ** 2
-        )
-        if dist > 0.32:
+        if not color_close(color, target.color, 0.32):
             return 0
     # Prefer an exact match, then the longest target text.
     return (10000 if exact else 0) + len(target.key)
@@ -583,15 +612,17 @@ def remove_text_operators(
     This works on the raw content stream.  No text extraction and re-insertion
     is done, so the order and styling of everything else stay unchanged.
     """
-    target_list = [t for t in targets if t.key]
+    target_list = [t for t in targets if t.key or t.color is not None]
     if not data or not target_list:
         return FilterResult(data, [], 0, False)
+    has_color_only = any(not t.key and t.color is not None for t in target_list)
 
     operations = parse_operations(data)
     ctm: tuple[float, ...] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     ctm_stack: list[tuple[float, ...]] = []
     color_stack: list[tuple[float, float, float] | None] = []
-    text_color: tuple[float, float, float] | None = None
+    # The initial fill colour in PDF is black.
+    text_color: tuple[float, float, float] | None = (0.0, 0.0, 0.0)
     tm: tuple[float, ...] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     tlm: tuple[float, ...] = tm
     font_name: str | None = None
@@ -692,15 +723,17 @@ def remove_text_operators(
 
             decoder = decoders.get(font_name or "")
             key = _decode_op(op, decoder).casefold()
-            if not key:
+            if not key and not has_color_only:
                 continue
             eff_size, direction = _direction_and_size(tm, ctm, font_size)
             best_index = -1
             best_quality = 0
             # Prefer a target that has not been matched yet, so two identical
-            # stamps on one page are both accounted for.
+            # stamps on one page are both accounted for.  A colour-only target
+            # keeps matching every operator with that colour.
             for idx, target in enumerate(target_list):
-                if idx in matched:
+                is_color_only = not target.key and target.color is not None
+                if idx in matched and not is_color_only:
                     continue
                 quality = _target_matches(key, eff_size, direction, target, text_color)
                 if quality > best_quality:
@@ -710,6 +743,9 @@ def remove_text_operators(
                 # More drawing operators than trace spans: still erase the extra
                 # copy, but do not count it twice.
                 for idx, target in enumerate(target_list):
+                    is_color_only = not target.key and target.color is not None
+                    if idx in matched and not is_color_only:
+                        continue
                     quality = _target_matches(key, eff_size, direction, target, text_color)
                     if quality > best_quality:
                         best_quality = quality
@@ -717,7 +753,19 @@ def remove_text_operators(
             if best_index < 0:
                 continue
 
-            matched.add(best_index)
+            best_target = target_list[best_index]
+            if not best_target.key and best_target.color is not None:
+                # Every colour-only target with this colour is now cleared.
+                for idx, target in enumerate(target_list):
+                    if (
+                        not target.key
+                        and target.color is not None
+                        and text_color is not None
+                        and color_close(text_color, target.color)
+                    ):
+                        matched.add(idx)
+            else:
+                matched.add(best_index)
             removed_ops += 1
             if name == "Tj":
                 start = op.operands[-1].start
