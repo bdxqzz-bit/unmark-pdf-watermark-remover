@@ -78,6 +78,51 @@ The server enforces these limits:
 3. **Annotations** — stamp and watermark annotations are always candidates. Free-text annotations need a watermark keyword, low opacity, repetition or a large overlay area.
 4. **Custom keywords** — matched directly against text spans and annotation text when you type them, without changing the analysis.
 
+## Use with an AI agent (MCP)
+
+The repo includes an [MCP](https://modelcontextprotocol.io) server so an AI agent can find and remove watermarks in your PDFs. It uses the same detection and removal code as the web page.
+
+```bash
+pip install -r requirements-mcp.txt
+```
+
+Add the server to your MCP client (Claude Desktop, Cursor, Codex, and other MCP clients). Use the full path to the Python inside `.venv` and to `mcp_server.py`:
+
+```json
+{
+  "mcpServers": {
+    "unmark-pdf": {
+      "command": "/full/path/to/.venv/bin/python",
+      "args": ["/full/path/to/mcp_server.py"]
+    }
+  }
+}
+```
+
+On Windows use `.venv\\Scripts\\python.exe`. Start the server by hand with `python mcp_server.py` (stdio transport).
+
+To run it as a streamable HTTP endpoint for a remote agent:
+
+```bash
+python mcp_server.py --http --port 8000
+# URL: http://127.0.0.1:8000/mcp
+```
+
+The server gives the agent two tools:
+
+| Tool | Purpose |
+| --- | --- |
+| `analyze_pdf(path)` | Returns the page count and a ranked list of watermark candidates. Each candidate has an id, kind, label, 1-based pages, mark count, confidence, reasons and, for text, the hex color. It does not change the file. |
+| `remove_watermarks(path, output_path?, candidate_ids?, keywords?, colors?, pages?, aggressive?, all_candidates?)` | Removes the chosen marks and writes a new PDF. The default output is `<name>-clean.pdf` next to the source. It returns the output path, the selection used, removal stats and warnings. |
+
+The agent can pick `candidate_ids` from `analyze_pdf`, pass `keywords` such as `"CONFIDENTIAL, ACME"`, or pass `colors` such as `["#ff0000"]` to remove all text drawn in that color. With no choice it uses the auto-detected candidates, or all candidates when `all_candidates` is true. The input PDF is never changed. Paths must be readable by the machine that runs the server. Limits are the same as the web page: PDF only, up to 60 MB and 400 pages.
+
+Example prompts for the agent:
+
+- "Remove the watermarks from /home/me/report.pdf and tell me what was removed."
+- "Find the red watermark text in /home/me/iso.pdf and remove only that color."
+- "Clean pages 1-3 of /home/me/draft.pdf from the word DRAFT."
+
 ## API
 
 The web interface uses these JSON endpoints:
@@ -111,6 +156,7 @@ For a custom range use `"scope": {"mode": "custom", "range": "1-3, 5"}`. `page` 
 
 ```text
 app.py                         Flask app, jobs, API and download handling
+mcp_server.py                  MCP server (stdio and streamable HTTP) for AI agents
 watermark_remover/
   content.py                   Content-stream tokenizer, font decoding, text operator filter
   detector.py                  Text, image and annotation watermark detection
