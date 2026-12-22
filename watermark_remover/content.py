@@ -552,7 +552,7 @@ def _shown_tokens(op: Operation) -> list[Token]:
     return []
 
 
-def _decode_op(op: Operation, decoder: FontDecoder | None) -> str:
+def _decode_op_raw(op: Operation, decoder: FontDecoder | None) -> str:
     if decoder is None:
         return ""
     parts = []
@@ -561,7 +561,11 @@ def _decode_op(op: Operation, decoder: FontDecoder | None) -> str:
             parts.append(decoder.decode(tok.value or b""))
         except Exception:
             return ""
-    return normalize_text("".join(parts))
+    return "".join(parts)
+
+
+def _decode_op(op: Operation, decoder: FontDecoder | None) -> str:
+    return normalize_text(_decode_op_raw(op, decoder))
 
 
 def _direction_and_size(tm: tuple[float, ...], ctm: tuple[float, ...], font_size: float) -> tuple[float, tuple[float, float]]:
@@ -584,7 +588,9 @@ def _target_matches(key: str, eff_size: float, direction: tuple[float, float], t
     if not key:
         return 0
     exact = key == target.key
-    contains = key in target.key
+    # A run must be at least 3 characters to count as a piece of a longer
+    # target, so a lone body glyph cannot match a word inside the target.
+    contains = (not exact) and len(key) >= 3 and key in target.key
     if not exact and not contains:
         return 0
     if target.size is not None and eff_size > 0:
@@ -631,22 +637,102 @@ def remove_text_operators(
     matched: set[int] = set()
     edits: list[tuple[int, int, bytes]] = []
     removed_ops = 0
+    # One text run: (operator, decoded text, effective size, direction, colour).
+    # Many PDF files draw each glyph with its own "Td ... Tj" pair, so
+    # consecutive show operators in one text block are joined before matching.
+    run: list[tuple[Operation, str, float, tuple[float, float], tuple[float, float, float] | None]] = []
 
+    def flush_run() -> None:
+        nonlocal removed_ops
+        if not run:
+            return
+        key = normalize_text("".join(part[1] for part in run)).casefold()
+        eff_size = run[0][2]
+        direction = run[0][3]
+        run_color = run[0][4]
+        if not key and not has_color_only:
+            run.clear()
+            return
+        best_index = -1
+        best_quality = 0
+        # Prefer a target that has not been matched yet, so two identical
+        # stamps in one run are both accounted for.  A colour-only target
+        # keeps matching every run with that colour.
+        for allow_matched in (False, True):
+            for idx, target in enumerate(target_list):
+                is_color_only = not target.key and target.color is not None
+                if idx in matched and not is_color_only and not allow_matched:
+                    continue
+                quality = _target_matches(key, eff_size, direction, target, run_color)
+                if quality > best_quality:
+                    best_quality = quality
+                    best_index = idx
+            if best_index >= 0:
+                break
+        if best_index < 0:
+            run.clear()
+            return
+
+        best_target = target_list[best_index]
+        if not best_target.key and best_target.color is not None:
+            # Every colour-only target with this colour is now cleared.
+            for idx, target in enumerate(target_list):
+                if (
+                    not target.key
+                    and target.color is not None
+                    and run_color is not None
+                    and color_close(run_color, target.color)
+                ):
+                    matched.add(idx)
+        else:
+            matched.add(best_index)
+        for op, _text, _size, _direction, _color in run:
+            if op.op == "Tj":
+                start = op.operands[-1].start
+                end = op.end
+                replacement = b"<> Tj"
+            elif op.op == "TJ":
+                start = op.operands[-1].start
+                end = op.end
+                replacement = b"[] TJ"
+            elif op.op == "'":
+                if not op.operands:
+                    continue
+                start = op.operands[-1].start
+                end = op.end
+                replacement = b"T*"
+            else:  # '"'
+                if len(op.operands) < 3:
+                    continue
+                start = op.operands[-3].start
+                end = op.end
+                aw = op.operands[-3].raw
+                ac = op.operands[-2].raw
+                replacement = aw + b" Tw " + ac + b" Tc T*"
+            edits.append((start, end, replacement))
+            removed_ops += 1
+        run.clear()
+
+    jump_limit = 0.0
     for op in operations:
         name = op.op
         if name == "q":
+            flush_run()
             ctm_stack.append(ctm)
             color_stack.append(text_color)
         elif name == "Q":
+            flush_run()
             if ctm_stack:
                 ctm = ctm_stack.pop()
             if color_stack:
                 text_color = color_stack.pop()
         elif name == "cm":
+            flush_run()
             m = (_num(op.operands, 0), _num(op.operands, 1), _num(op.operands, 2),
                  _num(op.operands, 3), _num(op.operands, 4), _num(op.operands, 5))
             ctm = _mat_mul(m, ctm)
         elif name == "rg":
+            flush_run()
             if len(op.operands) >= 3:
                 text_color = (
                     max(0.0, min(1.0, _num(op.operands, 0))),
@@ -654,10 +740,12 @@ def remove_text_operators(
                     max(0.0, min(1.0, _num(op.operands, 2))),
                 )
         elif name == "g":
+            flush_run()
             if op.operands:
                 v = max(0.0, min(1.0, _num(op.operands, 0)))
                 text_color = (v, v, v)
         elif name == "k":
+            flush_run()
             if len(op.operands) >= 4:
                 c = _num(op.operands, 0)
                 m = _num(op.operands, 1)
@@ -669,6 +757,7 @@ def remove_text_operators(
                     max(0.0, min(1.0, (1.0 - y) * (1.0 - k))),
                 )
         elif name in ("sc", "scn"):
+            flush_run()
             nums = [o for o in op.operands if o.kind == "number"]
             if len(nums) == 1:
                 v = max(0.0, min(1.0, float(nums[0].value)))
@@ -688,108 +777,73 @@ def remove_text_operators(
                     max(0.0, min(1.0, (1.0 - y) * (1.0 - k))),
                 )
         elif name == "BT":
+            flush_run()
+            tm = tlm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        elif name == "ET":
+            flush_run()
             tm = tlm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
         elif name == "Tf":
+            flush_run()
             if op.operands and op.operands[0].kind == "name":
                 try:
                     font_name = op.operands[0].value.decode("latin-1")
                 except Exception:
                     font_name = None
             font_size = _num(op.operands, 1, 0.0)
+            jump_limit = 2.0 * max(font_size, 1.0)
         elif name == "Tm":
-            tm = tlm = (_num(op.operands, 0, 1.0), _num(op.operands, 1), _num(op.operands, 2),
-                        _num(op.operands, 3, 1.0), _num(op.operands, 4), _num(op.operands, 5))
+            new_tm = (_num(op.operands, 0, 1.0), _num(op.operands, 1), _num(op.operands, 2),
+                      _num(op.operands, 3, 1.0), _num(op.operands, 4), _num(op.operands, 5))
+            limit = jump_limit or 2.0 * max(font_size, 1.0)
+            if run and (abs(new_tm[4] - tm[4]) > limit or abs(new_tm[5] - tm[5]) > limit):
+                flush_run()
+            tm = tlm = new_tm
         elif name == "Td":
-            tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, _num(op.operands, 0), _num(op.operands, 1)), tlm)
+            tx, ty = _num(op.operands, 0), _num(op.operands, 1)
+            limit = jump_limit or 2.0 * max(font_size, 1.0)
+            if run and (abs(tx) > limit or abs(ty) > limit):
+                flush_run()
+            tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, tx, ty), tlm)
             tm = tlm
         elif name == "TD":
             tx, ty = _num(op.operands, 0), _num(op.operands, 1)
             leading = -ty
+            limit = jump_limit or 2.0 * max(font_size, 1.0)
+            if run and (abs(tx) > limit or abs(ty) > limit):
+                flush_run()
             tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, tx, ty), tlm)
             tm = tlm
         elif name == "TL":
             leading = _num(op.operands, 0, leading)
         elif name == "T*":
+            flush_run()
             tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -leading), tlm)
             tm = tlm
         elif name in ("Tj", "TJ", "'", '"'):
             if name == "'":
+                flush_run()
                 tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -leading), tlm)
                 tm = tlm
             elif name == '"':
                 # aw ac string " — sets word and character spacing, then T*.
+                flush_run()
                 tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -leading), tlm)
                 tm = tlm
 
             decoder = decoders.get(font_name or "")
-            key = _decode_op(op, decoder).casefold()
-            if not key and not has_color_only:
+            raw_text = _decode_op_raw(op, decoder)
+            if not raw_text and not has_color_only:
                 continue
             eff_size, direction = _direction_and_size(tm, ctm, font_size)
-            best_index = -1
-            best_quality = 0
-            # Prefer a target that has not been matched yet, so two identical
-            # stamps on one page are both accounted for.  A colour-only target
-            # keeps matching every operator with that colour.
-            for idx, target in enumerate(target_list):
-                is_color_only = not target.key and target.color is not None
-                if idx in matched and not is_color_only:
-                    continue
-                quality = _target_matches(key, eff_size, direction, target, text_color)
-                if quality > best_quality:
-                    best_quality = quality
-                    best_index = idx
-            if best_index < 0:
-                # More drawing operators than trace spans: still erase the extra
-                # copy, but do not count it twice.
-                for idx, target in enumerate(target_list):
-                    is_color_only = not target.key and target.color is not None
-                    if idx in matched and not is_color_only:
-                        continue
-                    quality = _target_matches(key, eff_size, direction, target, text_color)
-                    if quality > best_quality:
-                        best_quality = quality
-                        best_index = idx
-            if best_index < 0:
-                continue
-
-            best_target = target_list[best_index]
-            if not best_target.key and best_target.color is not None:
-                # Every colour-only target with this colour is now cleared.
-                for idx, target in enumerate(target_list):
-                    if (
-                        not target.key
-                        and target.color is not None
-                        and text_color is not None
-                        and color_close(text_color, target.color)
-                    ):
-                        matched.add(idx)
-            else:
-                matched.add(best_index)
-            removed_ops += 1
-            if name == "Tj":
-                start = op.operands[-1].start
-                end = op.end
-                replacement = b"<> Tj"
-            elif name == "TJ":
-                start = op.operands[-1].start
-                end = op.end
-                replacement = b"[] TJ"
-            elif name == "'":
-                if not op.operands:
-                    continue
-                start = op.operands[-1].start
-                end = op.end
-                replacement = b"T*"
-            else:  # '"'
-                if len(op.operands) < 3:
-                    continue
-                start = op.operands[-3].start
-                end = op.end
-                aw = op.operands[-3].raw
-                ac = op.operands[-2].raw
-                replacement = aw + b" Tw " + ac + b" Tc T*"
-            edits.append((start, end, replacement))
+            run.append((op, raw_text, eff_size, direction, text_color))
+            if name in ("'", '"'):
+                flush_run()
+        elif name in (
+            "Do", "BI", "sh", "re", "m", "l", "c", "v", "y", "h", "f", "F", "f*",
+            "S", "s", "B", "B*", "b", "b*", "n", "W", "W*",
+        ):
+            flush_run()
+    flush_run()
 
     if not edits:
         return FilterResult(data, [], 0, False)
