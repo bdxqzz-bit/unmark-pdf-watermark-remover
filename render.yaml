@@ -9,3 +9,18 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 120
     healthCheckPath: /api/health
+  - type: web
+    name: unmark-pdf-mcp
+    runtime: python
+    plan: free
+    region: virginia
+    branch: main
+    autoDeploy: true
+    buildCommand: pip install -r requirements-mcp.txt
+    startCommand: python mcp_server.py --http --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PUBLIC_BASE_URL
+        value: https://unmark-pdf-mcp.onrender.com
+      - key: MCP_AUTH_TOKEN
+        sync: false
