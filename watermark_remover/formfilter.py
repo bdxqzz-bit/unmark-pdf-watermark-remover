@@ -249,7 +249,7 @@ def remove_text_in_forms(
     Returns the (possibly rewritten) page content, whether anything changed in
     the page or its forms, and indices of matched targets.
     """
-    target_list = [t for t in targets if t.key]
+    target_list = [t for t in targets if t.key or t.color is not None]
     try:
         content = page.read_contents()
     except Exception:
