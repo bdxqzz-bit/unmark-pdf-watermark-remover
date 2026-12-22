@@ -14,6 +14,7 @@ from . import ToolError
 from .content import (
     TextTarget,
     build_font_decoders,
+    color_close,
     normalize_text,
     remove_text_operators,
     set_page_content,
@@ -89,13 +90,21 @@ class PageWork:
             }
         )
 
-    def add_target(self, span: Span, label: str, color: tuple[float, float, float] | None = None) -> None:
+    def add_target(
+        self,
+        span: Span,
+        label: str,
+        color: tuple[float, float, float] | None = None,
+        color_only: bool = False,
+    ) -> None:
         uid = f"span:{span.seqno}:{round(span.bbox[0], 1)}:{round(span.bbox[1], 1)}"
         if any(t.uid == uid for t in self.targets):
             return
         self.targets.append(
             TextTarget(
-                key=span.text_key,
+                # A colour target has no text key, so it matches all text
+                # drawn with that colour, even when the text is split up.
+                key="" if color_only else span.text_key,
                 text=span.text,
                 size=span.size,
                 direction=span.direction,
@@ -141,15 +150,7 @@ def _color_close(a: Any, b: Any, tol: float = 0.25) -> bool:
         return False
     if len(a) < 3 or len(b) < 3:
         return False
-    try:
-        dist = math.sqrt(
-            (float(a[0]) - float(b[0])) ** 2
-            + (float(a[1]) - float(b[1])) ** 2
-            + (float(a[2]) - float(b[2])) ** 2
-        )
-    except (TypeError, ValueError):
-        return False
-    return dist <= tol
+    return color_close(a, b, max(tol, 0.4))
 
 
 def _parse_one_color(item: Any) -> list[tuple[float, float, float]]:
@@ -319,7 +320,7 @@ def prepare_page_work(
     if color_targets:
         for span in spans:
             if any(_color_close(span.color, tc) for tc in color_targets):
-                work.add_target(span, "Colored text", span.color)
+                work.add_target(span, "Colored text", span.color, color_only=True)
 
     return work
 
