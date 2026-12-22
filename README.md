@@ -80,11 +80,16 @@ The server enforces these limits:
 
 ## Use with an AI agent (MCP)
 
-The repo includes an [MCP](https://modelcontextprotocol.io) server so an AI agent can find and remove watermarks in your PDFs. It uses the same detection and removal code as the web page.
+The repo includes an [MCP](https://modelcontextprotocol.io) server so an AI agent can find and remove watermarks in your PDFs. It uses the same detection and removal code as the web page. It has two modes:
+
+- **Local mode** (stdio): the tools take file paths on your machine.
+- **Remote mode** (streamable HTTP): the tools take the PDF as base64 and return the cleaned PDF as base64 and/or a download link. A secret token guards the endpoint. This mode can run on Render.
 
 ```bash
 pip install -r requirements-mcp.txt
 ```
+
+### Local mode
 
 Add the server to your MCP client (Claude Desktop, Cursor, Codex, and other MCP clients). Use the full path to the Python inside `.venv` and to `mcp_server.py`:
 
@@ -101,23 +106,75 @@ Add the server to your MCP client (Claude Desktop, Cursor, Codex, and other MCP 
 
 On Windows use `.venv\\Scripts\\python.exe`. Start the server by hand with `python mcp_server.py` (stdio transport).
 
-To run it as a streamable HTTP endpoint for a remote agent:
-
-```bash
-python mcp_server.py --http --port 8000
-# URL: http://127.0.0.1:8000/mcp
-```
-
-The server gives the agent two tools:
+Local tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `analyze_pdf(path)` | Returns the page count and a ranked list of watermark candidates. Each candidate has an id, kind, label, 1-based pages, mark count, confidence, reasons and, for text, the hex color. It does not change the file. |
 | `remove_watermarks(path, output_path?, candidate_ids?, keywords?, colors?, pages?, aggressive?, all_candidates?)` | Removes the chosen marks and writes a new PDF. The default output is `<name>-clean.pdf` next to the source. It returns the output path, the selection used, removal stats and warnings. |
 
-The agent can pick `candidate_ids` from `analyze_pdf`, pass `keywords` such as `"CONFIDENTIAL, ACME"`, or pass `colors` such as `["#ff0000"]` to remove all text drawn in that color. With no choice it uses the auto-detected candidates, or all candidates when `all_candidates` is true. The input PDF is never changed. Paths must be readable by the machine that runs the server. Limits are the same as the web page: PDF only, up to 60 MB and 400 pages.
+### Remote mode
 
-Example prompts for the agent:
+Start the HTTP server with a secret token. The token is required. Without it, the server does not start.
+
+```bash
+MCP_AUTH_TOKEN=choose-a-long-secret python mcp_server.py --http --port 8000
+# URL:    http://127.0.0.1:8000/mcp
+# Health: http://127.0.0.1:8000/health
+```
+
+Clients send the token in a header or in the URL:
+
+```json
+{
+  "mcpServers": {
+    "unmark-pdf-remote": {
+      "url": "https://unmark-pdf-mcp.onrender.com/mcp",
+      "headers": { "Authorization": "Bearer YOUR_MCP_AUTH_TOKEN" }
+    }
+  }
+}
+```
+
+Some clients accept only a URL. For those, add `?token=YOUR_MCP_AUTH_TOKEN` to the end of the URL.
+
+Remote tools (the path tools are hidden in this mode):
+
+| Tool | Purpose |
+| --- | --- |
+| `analyze_pdf_base64(filename, pdf_base64)` | Same analysis, but the PDF is sent as base64. |
+| `remove_watermarks_base64(filename, pdf_base64, candidate_ids?, keywords?, colors?, pages?, aggressive?, all_candidates?, return_mode?)` | Removes the chosen marks and returns `output_base64` and/or `download_url`. `return_mode` is `auto`, `base64`, `link` or `both`. With `auto`, the result has a download link when `PUBLIC_BASE_URL` is set, else base64. |
+
+Download links look like `https://<service>.onrender.com/files/<random-id>`. The id is random and the link works without the token for 30 minutes. It stops working if the server restarts or sleeps. The server stores links under `instance/mcp-links/` (or `MCP_FILES_DIR`) and deletes them when they expire. Inline base64 output is limited to 12 MB. The cleaned PDF is never written to the input path.
+
+### Deploy the MCP server on Render
+
+The repo has two services in `render.yaml`: the web app (`unmark-pdf`) and the MCP server (`unmark-pdf-mcp`). To create the MCP service by hand:
+
+| Setting | Value |
+| --- | --- |
+| Runtime | Python 3 |
+| Build command | `pip install -r requirements-mcp.txt` |
+| Start command | `python mcp_server.py --http --port $PORT` |
+| Health check path | `/health` |
+| Environment | `MCP_AUTH_TOKEN` = a long random secret (required), `PUBLIC_BASE_URL` = `https://unmark-pdf-mcp.onrender.com` |
+| Instance type | Free |
+
+Use the real service URL in `PUBLIC_BASE_URL` if the service name is different. Without `PUBLIC_BASE_URL`, the server returns base64 instead of links.
+
+To test a deployed endpoint from your machine:
+
+```bash
+MCP_REMOTE_URL=https://unmark-pdf-mcp.onrender.com/mcp \
+MCP_AUTH_TOKEN=your-secret \
+python scripts/test_mcp_remote.py
+```
+
+The script checks `/health`, checks that a call without a token gets 401, sends a test PDF as base64, removes the red watermark, checks the cleaned PDF and checks the download link.
+
+The agent can pick `candidate_ids`, pass `keywords` such as `"CONFIDENTIAL, ACME"`, or pass `colors` such as `["#ff0000"]` to remove all text drawn in that color. With no choice it uses the auto-detected candidates, or all candidates when `all_candidates` is true. The input PDF is never changed. Limits are the same as the web page: PDF only, up to 60 MB and 400 pages.
+
+Example prompts for a local agent:
 
 - "Remove the watermarks from /home/me/report.pdf and tell me what was removed."
 - "Find the red watermark text in /home/me/iso.pdf and remove only that color."
@@ -157,6 +214,7 @@ For a custom range use `"scope": {"mode": "custom", "range": "1-3, 5"}`. `page` 
 ```text
 app.py                         Flask app, jobs, API and download handling
 mcp_server.py                  MCP server (stdio and streamable HTTP) for AI agents
+scripts/test_mcp_remote.py     End-to-end check for a deployed remote MCP endpoint
 watermark_remover/
   content.py                   Content-stream tokenizer, font decoding, text operator filter
   detector.py                  Text, image and annotation watermark detection
