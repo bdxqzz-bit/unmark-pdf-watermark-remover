@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from watermark_remover import ToolError
 from watermark_remover.detector import analyze_document, extract_spans
+from watermark_remover.content import FontDecoder, TextTarget, remove_text_operators
 from watermark_remover.remover import apply_removal, parse_page_range
 
 BODY_LINE = "Body line {n}: this sentence must survive every cleanup step."
@@ -344,6 +345,123 @@ def test_aggressive_mode_keeps_normal_text_safe():
             text = page.get_text()
             assert "CONFIDENTIAL" not in text
             assert BODY_LINE.format(n=0) in text
+    finally:
+        out.close()
+        doc.close()
+
+
+def make_fragmented_red_pdf() -> bytes:
+    """Pages with black body text and a red watermark split into small pieces."""
+    pieces = [
+        "iTeh STANDARD",
+        "PREVIEW",
+        "(standards.iteh.ai)",
+        "ISO 105-C06:2010",
+        "https://standards.iteh.ai/catalog/",
+        "standards/sist/b607187f-76fc-47da-ae95-edd4c3e5f439/",
+        "iso-105-c06-2010",
+    ]
+    doc = fitz.open()
+    for page_no in range(2):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((56, 86), "Body line: ISO 105-C06:2010 standards text.", fontsize=11.5, color=(0, 0, 0))
+        page.insert_text((56, 110), "More body text that must stay.", fontsize=11.5, color=(0, 0, 0))
+        x = 60.0
+        for piece in pieces:
+            page.insert_text((x, 400), piece, fontsize=26, color=CONF)
+            x += max(20.0, 14.5 * len(piece) * 0.45)
+    data = _save(doc)
+    doc.close()
+    return data
+
+
+def test_color_removal_clears_fragmented_colored_text():
+    doc = _open(make_fragmented_red_pdf())
+    analysis = analyze_document(doc)
+
+    # Pure red pick must also match a slightly darker red watermark.
+    stats = apply_removal(doc, analysis, [], [], {0, 1}, aggressive=False, colors=["#ff0000"])
+    assert stats["text"] > 0
+    assert stats["leftovers"] == 0
+
+    out = _open(_save(doc))
+    try:
+        for page in out:
+            text = page.get_text()
+            assert "Body line: ISO 105-C06:2010 standards text." in text
+            assert "More body text that must stay." in text
+            assert "iTeh STANDARD" not in text
+            assert "PREVIEW" not in text
+            assert "standards.iteh.ai" not in text
+            assert "b607187f" not in text
+            red = [
+                s
+                for s in extract_spans(page, 0)
+                if s.color is not None and s.color[0] > 0.5 and s.color[1] < 0.4
+            ]
+            assert red == []
+    finally:
+        out.close()
+        doc.close()
+
+
+def test_keyword_removal_groups_per_glyph_tj_operators():
+    """A watermark drawn as one Tj per glyph must lose the whole line, not one glyph."""
+    line = "iTeh STANDARD PREVIEW"
+    glyph_ops = ["1 0 0 1 10 700 Tm"]
+    for ch in line:
+        glyph_ops.append(f"9 0 Td ({ch}) Tj")
+    content = (
+        "BT /F1 21 Tf 0.878431 0.101961 0.34902 rg\n"
+        + "\n".join(glyph_ops)
+        + "\nET\nBT /F1 10 Tf 0 g\n10 100 Td (Body text stays.) Tj\nET\n"
+    ).encode("latin-1")
+    target = TextTarget(
+        key="iteh standard preview",
+        text=line,
+        size=21.0,
+        direction=(1.0, 0.0),
+        color=(0.878431, 0.101961, 0.34902),
+    )
+    result = remove_text_operators(content, {"F1": FontDecoder()}, [target])
+    assert result.changed
+    assert result.matched == [0]
+    assert result.ops_removed == len(line)
+    out = result.data.decode("latin-1")
+    assert "iTeh" not in out and "PREVIEW" not in out
+    assert "Body text stays." in out
+
+
+def test_color_removal_clears_colored_text_inside_shared_form_per_page():
+    src = fitz.open()
+    form_page = src.new_page(width=420, height=200)
+    x = 10.0
+    for piece in ("iTeh STANDARD", "PREVIEW", "standards.iteh.ai"):
+        form_page.insert_text((x, 120), piece, fontsize=22, color=CONF)
+        x += 130
+    doc = fitz.open()
+    for page_no in range(2):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((56, 80), f"Body page {page_no + 1} stays.", fontsize=12)
+        page.show_pdf_page(fitz.Rect(60, 300, 520, 520), src, 0, overlay=True)
+    src.close()
+    data = _save(doc)
+    doc.close()
+
+    doc = _open(data)
+    analysis = analyze_document(doc)
+    stats = apply_removal(doc, analysis, [], [], {0}, aggressive=False, colors=["red"])
+    assert stats["text"] > 0
+    assert stats["leftovers"] == 0
+
+    out = _open(_save(doc))
+    try:
+        assert "Body page 1 stays." in out[0].get_text()
+        assert "Body page 2 stays." in out[1].get_text()
+        p1 = out[0].get_text()
+        assert "iTeh STANDARD" not in p1 and "PREVIEW" not in p1
+        p2 = out[1].get_text()
+        assert "iTeh STANDARD" in p2 and "PREVIEW" in p2
     finally:
         out.close()
         doc.close()
